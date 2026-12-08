@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-串口调试工具 - Serial Debug Tool v1.9.1
+串口调试工具 - Serial Debug Tool v1.9.2
 功能：扫描串口、连接、收发数据、十六进制显示、时间戳、终端模式
 
 修改记录:
+    v1.9.2 (2026-12-08):
+        - 终端模式支持 Tab 键命令补全：
+            · Tab 发送 0x09 给对端，补全由对端 Shell 行编辑处理
+              （唯一匹配补全、多候选列表 / 响铃提示），回显即时显示，
+              与 PuTTY / minicom 行为一致
+            · 原 Tab 被文本框默认行为拦截（仅本地插入制表符，未发送）
+
     v1.9.1 (2026-12-08):
         - 修复终端模式退格键不生效的问题：
             · 对端 tty 擦除字符的回显为 \x08+空格+\x08（光标后退→覆盖→
@@ -200,7 +207,7 @@ LINE_ENDINGS = {
 class SerialTool:
     def __init__(self, root):
         self.root = root
-        self.root.title("串口调试工具 v1.9.1")
+        self.root.title("串口调试工具 v1.9.2")
         self.root.geometry("950x750")
         
         # 串口对象
@@ -429,6 +436,8 @@ class SerialTool:
         self.terminal_text.bind('<Control-u>', self.terminal_send_ctrl(b'\x15'))
         self.terminal_text.bind('<Control-w>', self.terminal_send_ctrl(b'\x17'))
         self.terminal_text.bind('<Escape>', self.terminal_send_ctrl(b'\x1b'))
+        # Tab：发送 0x09，命令补全由对端 Shell 处理（与 PuTTY/minicom 一致）
+        self.terminal_text.bind('<Tab>', self.terminal_send_ctrl(b'\t'))
         self.terminal_text.bind('<Control-q>', self.terminal_quit)
         self.terminal_text.bind('<Command-q>', self.terminal_quit)
 
@@ -442,7 +451,8 @@ class SerialTool:
                   "Cmd+A 全选  |  "
                   "Ctrl/Cmd+L 清屏  |  "
                   "Ctrl/Cmd+Q 退出  |  "
-                  "上下键 对端历史"),
+                  "上下键 对端历史  |  "
+                  "Tab 对端补全"),
             foreground="gray",
             font=('TkDefaultFont', 8),
         )
