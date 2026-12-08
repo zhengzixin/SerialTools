@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-串口调试工具 - Serial Debug Tool v1.9
+串口调试工具 - Serial Debug Tool v1.9.1
 功能：扫描串口、连接、收发数据、十六进制显示、时间戳、终端模式
 
 修改记录:
+    v1.9.1 (2026-12-08):
+        - 修复终端模式退格键不生效的问题：
+            · 对端 tty 擦除字符的回显为 \x08+空格+\x08（光标后退→覆盖→
+              后退），原实现原样插入控制字节，无法表现出擦除效果；
+              现按终端语义处理：收到 \x08 / 0x7F 删除显示区末尾一个字符
+            · 接收数据同时忽略 ANSI 转义序列（\x1b[... 颜色 / 光标控制），
+              并丢弃响铃等其他控制字符，避免显示乱码
+
     v1.9 (2026-12-08):
         - 终端模式改为字符透传（与 PuTTY / minicom 完全一致），取代原先的
           「本地整行缓冲 + 回车才发送」：
@@ -192,7 +200,7 @@ LINE_ENDINGS = {
 class SerialTool:
     def __init__(self, root):
         self.root = root
-        self.root.title("串口调试工具 v1.9")
+        self.root.title("串口调试工具 v1.9.1")
         self.root.geometry("950x750")
         
         # 串口对象
@@ -207,6 +215,9 @@ class SerialTool:
         
         # 模式：debug(调试模式) / terminal(终端模式)
         self.mode = tk.StringVar(value="debug")
+
+        # ANSI 转义序列处理状态（跨接收数据包保持：0 普通 / 1 收到 ESC / 2 CSI 中）
+        self._esc_state = 0
 
         # 折叠状态
         self.settings_visible = True
@@ -777,8 +788,38 @@ class SerialTool:
                     text = data.decode('latin-1', errors='replace')
                 self.log_message(text, "rx")
     
+    def _process_terminal_text(self, text):
+        """对接收文本做终端语义处理（转义状态跨数据包保持）：
+
+        - 退格/删除（0x08 / 0x7F）转为退格标记，由显示侧删除末尾字符
+        - 忽略 ANSI 转义序列（\\x1b[... 颜色 / 光标控制）
+        - 丢弃其余控制字符（响铃等），保留可打印字符、换行、制表符
+        """
+        out = []
+        for ch in text:
+            if self._esc_state == 1:
+                # 已收到 ESC：仅识别 CSI（ESC [），其余放弃
+                if ch == '[':
+                    self._esc_state = 2
+                else:
+                    self._esc_state = 0
+                continue
+            if self._esc_state == 2:
+                # CSI 序列中，@..~ 为终止字节
+                if '@' <= ch <= '~':
+                    self._esc_state = 0
+                continue
+            if ch == '\x1b':
+                self._esc_state = 1
+            elif ch == '\x08' or ch == '\x7f':
+                out.append('\x08')
+            elif ch == '\n' or ch == '\t' or ch.isprintable():
+                out.append(ch)
+            # 其余控制字符直接丢弃
+        return ''.join(out)
+
     def terminal_append(self, text, msg_type="rx"):
-        """终端模式追加文本"""
+        """终端模式追加文本（按终端语义处理退格 / 转义序列 / 控制字符）"""
         self.terminal_text.config(state=tk.NORMAL)
 
         # 使用当前主题的标签颜色
@@ -791,7 +832,18 @@ class SerialTool:
                 foreground=tag_colors.get(msg_type, self.terminal_theme["fg"]),
             )
 
-        self.terminal_text.insert(tk.END, text, tag_name)
+        # 对端 tty 擦除字符的回显为 \x08 空格 \x08（后退→覆盖→后退），
+        # 需按终端语义删除显示区末尾字符，而不是原样插入控制字节
+        processed = self._process_terminal_text(text)
+        segments = processed.split('\x08')
+        if segments[0]:
+            self.terminal_text.insert(tk.END, segments[0], tag_name)
+        for seg in segments[1:]:
+            # 退格：先删除显示区末尾一个字符，再插入后续内容
+            if self.terminal_text.compare("end-1c", ">", "1.0"):
+                self.terminal_text.delete("end-2c", "end-1c")
+            if seg:
+                self.terminal_text.insert(tk.END, seg, tag_name)
 
         if self.auto_scroll_var.get():
             self.terminal_text.see(tk.END)
